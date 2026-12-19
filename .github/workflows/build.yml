@@ -26,45 +26,55 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK packages
-        run: |
-          sdkmanager --install "platform-tools" "platforms;android-34" "build-tools;34.0.0"
-          yes | sdkmanager --licenses
-
-      - name: Extract project ZIP (or use checked-in project folder)
+      # Use the Android SDK already provisioned on GitHub's hosted runner.
+      # This avoids the setup-android action's command-line-tools version detection failure.
+      - name: Locate Android SDK and accept licenses
         shell: bash
         run: |
           set -euo pipefail
-          if [ -f "LittleStepsKids.zip" ]; then
-            mkdir -p extracted
-            unzip -q -o "LittleStepsKids.zip" -d extracted
-            if [ -f "extracted/LittleStepsKids/settings.gradle.kts" ]; then
-              echo "PROJECT_DIR=extracted/LittleStepsKids" >> "$GITHUB_ENV"
-            elif [ -f "extracted/settings.gradle.kts" ]; then
-              echo "PROJECT_DIR=extracted" >> "$GITHUB_ENV"
-            else
-              echo "Could not find settings.gradle.kts after extracting LittleStepsKids.zip" >&2
-              find extracted -maxdepth 4 -type f | head -100
-              exit 1
-            fi
-          elif [ -f "LittleStepsKids/settings.gradle.kts" ]; then
-            echo "PROJECT_DIR=LittleStepsKids" >> "$GITHUB_ENV"
-          elif [ -f "settings.gradle.kts" ]; then
-            echo "PROJECT_DIR=." >> "$GITHUB_ENV"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "Android SDK directory not found: $SDK_ROOT" >&2
+            exit 1
+          fi
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager was not found under $SDK_ROOT/cmdline-tools" >&2
+            find "$SDK_ROOT" -maxdepth 4 -type f -name sdkmanager -print || true
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Extract LittleSteps Kids project
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f "LittleStepsKids.zip" ]; then
+            echo "LittleStepsKids.zip must be in the repository root." >&2
+            exit 1
+          fi
+          mkdir -p extracted
+          unzip -q -o "LittleStepsKids.zip" -d extracted
+          if [ -f "extracted/LittleStepsKids/settings.gradle.kts" ]; then
+            echo "PROJECT_DIR=extracted/LittleStepsKids" >> "$GITHUB_ENV"
+          elif [ -f "extracted/settings.gradle.kts" ]; then
+            echo "PROJECT_DIR=extracted" >> "$GITHUB_ENV"
           else
-            echo "No LittleStepsKids.zip or Gradle project found in repository root." >&2
+            echo "Could not find settings.gradle.kts after extraction." >&2
+            find extracted -maxdepth 4 -type f | head -100
             exit 1
           fi
 
-      - name: Install Gradle 8.7
+      - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
-      - name: Verify Gradle and Android configuration
+      - name: Verify Gradle project
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           gradle --version
